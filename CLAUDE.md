@@ -322,6 +322,18 @@ The loading order is dependency-sensitive, not a rigid universal folder ordering
   - `[IMP] example: validate scheduling conflicts`
 - Do not commit, amend, or push unless the user requests it.
 
+## MCP Tooling
+
+Use the configured MCP servers (loading deferred schemas with `ToolSearch` when needed) whenever they give direct evidence over guessing:
+
+- **`odoo-postgres`** (`search_objects`, `execute_sql`, `explain_sql`, `health_check`): Inspect PostgreSQL tables, columns, indexes, existing record IDs, and query plans in read-only mode before assuming DB state or suggesting test IDs.
+- **`context7`** (`resolve-library-id`, `query-docs`): Look up current documentation for libraries/frameworks (e.g. OWL, Python packages, frontend libs) when local source does not answer the question.
+- **`playwright`** (`browser_*`): Verify Odoo backend/frontend UI, OWL views, and browser behavior against the running dev server when UI changes need live verification.
+- **`claude-vscode`** (`getDiagnostics`): Check editor diagnostics on modified files before finishing.
+- **`claude-mem`** (`search`, `timeline`, `get_observations`, `work_state_*`): Recall prior project decisions/observations and track multi-step task state across sessions.
+- **`oh-my-claudecode`** (`lsp_*`, `ast_grep_*`): Use LSP definitions/references/diagnostics and AST search/replace for structural lookups and safe refactors.
+- **Exclude `rea` (`mcp__rea__*`)**: Do not use `rea` tools for tasks in this repository.
+
 ## Reference Priority
 
 1. Actual local Odoo 20.0 source in this checkout.
