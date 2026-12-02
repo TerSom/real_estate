@@ -1,12 +1,20 @@
-from odoo import http
-from odoo.http import request
-from odoo.exceptions import AccessError,UserError,ValidationError
+import math
 
+from psycopg2 import IntegrityError
+
+from odoo import http
+from odoo.exceptions import AccessError, UserError, ValidationError
+from odoo.http import request
 
 PROPERTY_CREATE_FIELDS = {
     'name', 'description', 'postcode', 'expected_price',
     'bedrooms', 'living_area', 'garden', 'type_id',
-    }
+}
+
+PROPERTY_STATES = {'draft', 'listed', 'sold', 'cancelled'}
+
+OFFER_CREATE_FIELDS = {'partner_id', 'price', 'validity_days'}
+
 
 class RealEstateApi(http.Controller):
 
@@ -14,12 +22,41 @@ class RealEstateApi(http.Controller):
         payload = {'error': code, 'message': message}
         if details:
             payload['details'] = details
-        return request.make_json_response(payload,status=status)
+        return request.make_json_response(payload, status=status)
 
     def _require_login(self):
         if request.env.user._is_public():
-            return self._error('unauthorized','login required',401)
+            return self._error('unauthorized', 'login required', 401)
         return None
+
+    def _is_valid_int(self, value):
+        return not isinstance(value, bool) and isinstance(value, int)
+
+    def _is_valid_number(self, value):
+        return (
+            not isinstance(value, bool)
+            and isinstance(value, (int, float))
+            and math.isfinite(value)
+        )
+
+    def _read_json_body(self):
+        try:
+            body = request.get_json_data()
+        except Exception:
+            return None
+        return body if isinstance(body, dict) else None
+
+    def _parse_json_request(self):
+        if request.httprequest.mimetype != 'application/json':
+            return None, self._error(
+                'unsupported_media_type', 'Content-Type must be application/json', 415,
+            )
+        body = self._read_json_body()
+        if body is None:
+            return None, self._error(
+                'bad_request', 'Body must be a valid JSON object', 400,
+            )
+        return body, None
 
     def _serialize_property(self, prop):
         return {
@@ -35,14 +72,21 @@ class RealEstateApi(http.Controller):
             'date_availability': (
                 prop.date_availability.isoformat() if prop.date_availability else None
             ),
-    }
+        }
 
-    def _read_json_body(self):
-        try:
-            body = request.get_json_data()
-        except Exception:
-            return None
-        return body if isinstance(body, dict) else None
+    def _serialize_offer(self, offer):
+        return {
+            'id': offer.id,
+            'property_id': offer.property_id.id,
+            'partner': offer.partner_id.name,
+            'price': offer.price,
+            'state': offer.state,
+            'validity_days': offer.validity_days,
+            'date_deadline': (
+                offer.date_deadline.isoformat() if offer.date_deadline else None
+            ),
+            'property_state': offer.property_id.state,
+        }
 
     def _validate_property_vals(self, body):
         problems = {}
@@ -53,33 +97,69 @@ class RealEstateApi(http.Controller):
         if not isinstance(name, str) or not name.strip():
             problems['name'] = 'required, non-empty text'
 
+        for str_field in ('description', 'postcode'):
+            if str_field in body and body[str_field] is not None and not isinstance(body[str_field], str):
+                problems[str_field] = f'{str_field} must be text or null'
+
         price = body.get('expected_price')
-        if isinstance(price, bool) or not isinstance(price, (int, float)) or price < 0:
-            problems['expected_price'] = 'required, number >= 0'
+        if not self._is_valid_number(price) or price < 0:
+            problems['expected_price'] = 'required, finite number >= 0'
 
-        bedrooms = body.get('bedrooms')
-        if bedrooms is not None and (
-            isinstance(bedrooms, bool) or not isinstance(bedrooms, int) or bedrooms < 0
-        ):
-            problems['bedrooms'] = 'bedrooms must be an integer >= 0'
+        if 'bedrooms' in body:
+            bedrooms = body['bedrooms']
+            if not self._is_valid_int(bedrooms) or bedrooms < 0:
+                problems['bedrooms'] = 'bedrooms must be an integer >= 0'
 
-        living_area = body.get('living_area')
-        if living_area is not None and (
-            isinstance(living_area, bool) or not isinstance(living_area, int) or living_area < 0
-        ):
-            problems['living_area'] = 'living_area must be an integer >= 0'
+        if 'living_area' in body:
+            living_area = body['living_area']
+            if not self._is_valid_int(living_area) or living_area < 0:
+                problems['living_area'] = 'living_area must be an integer >= 0'
+
+        if 'garden' in body and not isinstance(body['garden'], bool):
+            problems['garden'] = 'garden must be a boolean'
 
         type_id = body.get('type_id')
         if type_id is not None:
-            found = isinstance(type_id, int) and request.env['real.estate.type'].search(
-                [('id', '=', type_id)], limit=1,
+            found = (
+                self._is_valid_int(type_id)
+                and type_id > 0
+                and request.env['real.estate.type'].search([('id', '=', type_id)], limit=1)
             )
             if not found:
                 problems['type_id'] = 'unknown property type'
 
-        return {k: v for k, v in body.items() if k in PROPERTY_CREATE_FIELDS}, problems
+        vals = {k: v for k, v in body.items() if k in PROPERTY_CREATE_FIELDS}
+        if isinstance(vals.get('name'), str):
+            vals['name'] = vals['name'].strip()
+        if isinstance(vals.get('postcode'), str):
+            vals['postcode'] = vals['postcode'].strip()
+        return vals, problems
 
-    @http.route('/real_estate/api/properties', type='http',auth='public',methods=['GET'])
+    def _validate_offer_vals(self, body):
+        problems = {}
+        for key in sorted(set(body) - OFFER_CREATE_FIELDS):
+            problems[key] = 'field not allowed'
+
+        partner_id = body.get('partner_id')
+        if (
+            not self._is_valid_int(partner_id)
+            or partner_id <= 0
+            or not request.env['res.partner'].search([('id', '=', partner_id)], limit=1)
+        ):
+            problems['partner_id'] = 'required, id of an existing partner'
+
+        price = body.get('price')
+        if not self._is_valid_number(price) or price <= 0:
+            problems['price'] = 'required, finite number > 0'
+
+        if 'validity_days' in body:
+            days = body['validity_days']
+            if not self._is_valid_int(days) or days < 1:
+                problems['validity_days'] = 'must be an integer >= 1'
+
+        return {k: v for k, v in body.items() if k in OFFER_CREATE_FIELDS}, problems
+
+    @http.route('/real_estate/api/properties', type='http', auth='public', methods=['GET'])
     def list_properties(self, **params):
         denied = self._require_login()
         if denied:
@@ -90,16 +170,22 @@ class RealEstateApi(http.Controller):
             offset = max(0, int(params.get('offset', 0)))
         except ValueError:
             return self._error('bad_request', 'limit and offset must be integers', 400)
-        
-        domain = []
-        if params.get('state'):
-            domain.append(('state', '=', params['state']))
-        if params.get('postcode'):
-            domain.append(('postcode', '=', params['postcode']))
 
-        Property = request.env['real.estate.property']
-        total = Property.search_count(domain)
-        records = Property.search(domain, limit=limit, offset=offset, order='id')
+        domain = []
+        state = params.get('state')
+        if state:
+            if state not in PROPERTY_STATES:
+                return self._error('bad_request', 'Invalid state filter', 400)
+            domain.append(('state', '=', state))
+        if params.get('postcode'):
+            domain.append(('postcode', '=', params['postcode'].strip()))
+
+        try:
+            Property = request.env['real.estate.property']
+            total = Property.search_count(domain)
+            records = Property.search(domain, limit=limit, offset=offset, order='id')
+        except AccessError:
+            return self._error('forbidden', 'You are not allowed to read properties', 403)
 
         return request.make_json_response({
             'total': total,
@@ -108,22 +194,20 @@ class RealEstateApi(http.Controller):
             'records': [self._serialize_property(p) for p in records],
         })
 
-    @http.route('/real_estate/api/properties',type='http', auth='public', methods=['POST'], csrf=False,)
+    @http.route('/real_estate/api/properties', type='http', auth='public', methods=['POST'], csrf=False)
     def create_property(self, **params):
         denied = self._require_login()
         if denied:
             return denied
 
-        if request.httprequest.mimetype != 'application/json':
-            return self._error(
-                'unsupported_media_type', 'Content-Type must be application/json', 415,
-            )
+        body, err = self._parse_json_request()
+        if err:
+            return err
 
-        body = self._read_json_body()
-        if body is None:
-            return self._error('bad_request', 'Body must be a valid JSON object', 400)
-
-        vals, problems = self._validate_property_vals(body)
+        try:
+            vals, problems = self._validate_property_vals(body)
+        except AccessError:
+            return self._error('forbidden', 'You are not allowed to access property references', 403)
         if problems:
             return self._error('bad_request', 'Invalid input', 400, details=problems)
 
@@ -132,9 +216,52 @@ class RealEstateApi(http.Controller):
                 prop = request.env['real.estate.property'].create(vals)
         except AccessError:
             return self._error('forbidden', 'You are not allowed to create properties', 403)
-        except (ValidationError, UserError) as exc:
+        except (ValidationError, UserError, IntegrityError) as exc:
             return self._error('validation_error', str(exc), 422)
 
         return request.make_json_response(
             self._serialize_property(prop), status=201,
         )
+
+    @http.route('/real_estate/api/properties/<int:property_id>/offers', type='http', auth='public', methods=['POST'], csrf=False)
+    def create_offer(self, property_id, **params):
+        denied = self._require_login()
+        if denied:
+            return denied
+
+        try:
+            prop = request.env['real.estate.property'].search(
+                [('id', '=', property_id)], limit=1,
+            )
+        except AccessError:
+            return self._error('forbidden', 'You are not allowed to access properties', 403)
+        if not prop:
+            return self._error('not_found', 'Property not found', 404)
+        if prop.state in ('sold', 'cancelled'):
+            return self._error(
+                'validation_error',
+                f'Cannot create an offer on a {prop.state} property',
+                422,
+            )
+
+        body, err = self._parse_json_request()
+        if err:
+            return err
+
+        try:
+            vals, problems = self._validate_offer_vals(body)
+        except AccessError:
+            return self._error('forbidden', 'You are not allowed to access offer references', 403)
+        if problems:
+            return self._error('bad_request', 'Invalid input', 400, details=problems)
+
+        vals['property_id'] = prop.id
+        try:
+            with request.env.cr.savepoint():
+                offer = request.env['real.estate.offer'].create(vals)
+        except AccessError:
+            return self._error('forbidden', 'You are not allowed to create offers', 403)
+        except (ValidationError, UserError, IntegrityError) as exc:
+            return self._error('validation_error', str(exc), 422)
+
+        return request.make_json_response(self._serialize_offer(offer), status=201)
