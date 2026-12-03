@@ -50,6 +50,11 @@ class RealEstateProperty(models.Model):
                 vals['code'] = self.env['ir.sequence'].next_by_code('real.estate.property') or 'New'
         return super().create(vals_list)
 
+    def write(self, vals):
+        if any(prop.state == 'sold' for prop in self):
+            raise UserError("A sold property cannot be modified.")
+        return super().write(vals)
+
     @api.depends('offer_ids.price')
     def _compute_best_price(self):
         for record in self:
@@ -90,6 +95,11 @@ class RealEstateProperty(models.Model):
                 'buyer_id': False,
                 'selling_price': 0.0,
             })
+
+    @api.ondelete(at_uninstall=False)
+    def _unlink_except_sold(self):
+        if any(prop.state == 'sold' for prop in self):
+            raise UserError("A sold property cannot be deleted.")
 
     def action_view_viewings(self):
         self.ensure_one()
