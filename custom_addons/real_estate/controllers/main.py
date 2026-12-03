@@ -1,14 +1,16 @@
+import logging
 import math
-
 from psycopg2 import IntegrityError
 
 from odoo import http
 from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.http import request
 
+_logger = logging.getLogger(__name__)
+
 PROPERTY_CREATE_FIELDS = {
     'name', 'description', 'postcode', 'expected_price',
-    'bedrooms', 'living_area', 'garden', 'type_id',
+    'bedrooms', 'living_area', 'garden', 'garden_area', 'type_id',
 }
 
 PROPERTY_STATES = {'draft', 'listed', 'sold', 'cancelled'}
@@ -28,6 +30,22 @@ class RealEstateApi(http.Controller):
         if request.env.user._is_public():
             return self._error('unauthorized', 'login required', 401)
         return None
+
+    def _run_safely(self, action, forbidden_message):
+        """Run a write operation in a savepoint and turn failures into JSON errors.
+        Returns (result, None) on success or (None, error_response) on failure."""
+        try:
+            with request.env.cr.savepoint():
+                return action(), None
+        except AccessError:
+            return None, self._error('forbidden', forbidden_message, 403)
+        except (ValidationError, UserError) as exc:
+            return None, self._error('validation_error', str(exc), 422)
+        except IntegrityError:
+            _logger.warning('Database rule violated in API call', exc_info=True)
+            return None, self._error(
+                'validation_error', 'The data violates a database rule', 422,
+            )
 
     def _is_valid_int(self, value):
         return not isinstance(value, bool) and isinstance(value, int)
@@ -66,6 +84,8 @@ class RealEstateApi(http.Controller):
             'state': prop.state,
             'expected_price': prop.expected_price,
             'bedrooms': prop.bedrooms,
+            'garden': prop.garden,
+            'garden_area': prop.garden_area if prop.garden else None,
             'postcode': prop.postcode or None,
             'type': prop.type_id.name or None,
             'tags': prop.tag_ids.mapped('name'),
@@ -88,22 +108,26 @@ class RealEstateApi(http.Controller):
             'property_state': offer.property_id.state,
         }
 
-    def _validate_property_vals(self, body):
+    def _validate_property_vals(self, body, partial=False, current_garden=False):
         problems = {}
         for key in sorted(set(body) - PROPERTY_CREATE_FIELDS):
             problems[key] = 'field not allowed'
 
-        name = body.get('name')
-        if not isinstance(name, str) or not name.strip():
-            problems['name'] = 'required, non-empty text'
+        if not partial or 'name' in body:
+            name = body.get('name')
+            if not isinstance(name, str) or not name.strip():
+                problems['name'] = 'required, non-empty text' if not partial else 'must be non-empty text'
 
         for str_field in ('description', 'postcode'):
             if str_field in body and body[str_field] is not None and not isinstance(body[str_field], str):
                 problems[str_field] = f'{str_field} must be text or null'
 
-        price = body.get('expected_price')
-        if not self._is_valid_number(price) or price < 0:
-            problems['expected_price'] = 'required, finite number >= 0'
+        if not partial or 'expected_price' in body:
+            price = body.get('expected_price')
+            if not self._is_valid_number(price) or price < 0:
+                problems['expected_price'] = (
+                    'required, finite number >= 0' if not partial else 'must be a finite number >= 0'
+                )
 
         if 'bedrooms' in body:
             bedrooms = body['bedrooms']
@@ -118,6 +142,14 @@ class RealEstateApi(http.Controller):
         if 'garden' in body and not isinstance(body['garden'], bool):
             problems['garden'] = 'garden must be a boolean'
 
+        effective_garden = body['garden'] if isinstance(body.get('garden'), bool) else current_garden
+        if 'garden_area' in body:
+            garden_area = body['garden_area']
+            if not self._is_valid_int(garden_area) or garden_area < 0:
+                problems['garden_area'] = 'garden_area must be an integer >= 0'
+            elif garden_area > 0 and not effective_garden:
+                problems['garden_area'] = 'garden_area requires garden to be true'
+
         type_id = body.get('type_id')
         if type_id is not None:
             found = (
@@ -129,6 +161,8 @@ class RealEstateApi(http.Controller):
                 problems['type_id'] = 'unknown property type'
 
         vals = {k: v for k, v in body.items() if k in PROPERTY_CREATE_FIELDS}
+        if vals.get('garden') is False and 'garden_area' not in vals:
+            vals['garden_area'] = 0
         if isinstance(vals.get('name'), str):
             vals['name'] = vals['name'].strip()
         if isinstance(vals.get('postcode'), str):
@@ -211,17 +245,85 @@ class RealEstateApi(http.Controller):
         if problems:
             return self._error('bad_request', 'Invalid input', 400, details=problems)
 
-        try:
-            with request.env.cr.savepoint():
-                prop = request.env['real.estate.property'].create(vals)
-        except AccessError:
-            return self._error('forbidden', 'You are not allowed to create properties', 403)
-        except (ValidationError, UserError, IntegrityError) as exc:
-            return self._error('validation_error', str(exc), 422)
+        prop, error = self._run_safely(
+            lambda: request.env['real.estate.property'].create(vals),
+            'You are not allowed to create properties',
+        )
+        if error:
+            return error
 
         return request.make_json_response(
             self._serialize_property(prop), status=201,
         )
+
+    @http.route(
+        '/real_estate/api/properties/<int:property_id>',
+        type='http', auth='public', methods=['PATCH'], csrf=False,
+    )
+    def update_property(self, property_id, **params):
+        denied = self._require_login()
+        if denied:
+            return denied
+
+        try:
+            prop = request.env['real.estate.property'].search(
+                [('id', '=', property_id)], limit=1,
+            )
+        except AccessError:
+            return self._error('forbidden', 'You are not allowed to access properties', 403)
+        if not prop:
+            return self._error('not_found', 'Property not found', 404)
+
+        body, err = self._parse_json_request()
+        if err:
+            return err
+        if not body:
+            return self._error('bad_request', 'Nothing to update', 400)
+
+        try:
+            vals, problems = self._validate_property_vals(
+                body, partial=True, current_garden=prop.garden,
+            )
+        except AccessError:
+            return self._error('forbidden', 'You are not allowed to access property references', 403)
+        if problems:
+            return self._error('bad_request', 'Invalid input', 400, details=problems)
+
+        _, error = self._run_safely(
+            lambda: prop.write(vals),
+            'You are not allowed to update this property',
+        )
+        if error:
+            return error
+
+        return request.make_json_response(self._serialize_property(prop))
+
+    @http.route(
+        '/real_estate/api/properties/<int:property_id>',
+        type='http', auth='public', methods=['DELETE'], csrf=False,
+    )
+    def delete_property(self, property_id, **params):
+        denied = self._require_login()
+        if denied:
+            return denied
+
+        try:
+            prop = request.env['real.estate.property'].search(
+                [('id', '=', property_id)], limit=1,
+            )
+        except AccessError:
+            return self._error('forbidden', 'You are not allowed to access properties', 403)
+        if not prop:
+            return self._error('not_found', 'Property not found', 404)
+
+        _, error = self._run_safely(
+            prop.unlink,
+            'You are not allowed to delete this property',
+        )
+        if error:
+            return error
+
+        return request.make_response('', status=204)
 
     @http.route('/real_estate/api/properties/<int:property_id>/offers', type='http', auth='public', methods=['POST'], csrf=False)
     def create_offer(self, property_id, **params):
@@ -256,12 +358,11 @@ class RealEstateApi(http.Controller):
             return self._error('bad_request', 'Invalid input', 400, details=problems)
 
         vals['property_id'] = prop.id
-        try:
-            with request.env.cr.savepoint():
-                offer = request.env['real.estate.offer'].create(vals)
-        except AccessError:
-            return self._error('forbidden', 'You are not allowed to create offers', 403)
-        except (ValidationError, UserError, IntegrityError) as exc:
-            return self._error('validation_error', str(exc), 422)
+        offer, error = self._run_safely(
+            lambda: request.env['real.estate.offer'].create(vals),
+            'You are not allowed to create offers',
+        )
+        if error:
+            return error
 
         return request.make_json_response(self._serialize_offer(offer), status=201)
