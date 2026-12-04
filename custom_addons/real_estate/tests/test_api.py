@@ -81,6 +81,9 @@ class TestRealEstateApi(HttpCase):
     def _delete(self, path):
         return self.opener.delete(self.base_url() + path)
 
+    def _post_empty(self, path):
+        return self.opener.post(self.base_url() + path)
+
     def test_list_properties_auth_and_filters(self):
         res = self.url_open('/real_estate/api/properties')
         self.assertEqual(res.status_code, 401)
@@ -292,3 +295,118 @@ class TestRealEstateApi(HttpCase):
         res = self._patch_json(f'/real_estate/api/properties/{prop_id}', {'expected_price': 160000})
         self.assertEqual(res.status_code, 404)
         self.assertFalse(self.env['real.estate.offer'].browse(offer_id).exists())
+
+    def test_action_endpoints_lifecycle_and_idempotency(self):
+        # Unauthenticated -> 401
+        res = self._post_empty(f'/real_estate/api/properties/{self.prop.id}/sold')
+        self.assertEqual(res.status_code, 401)
+
+        # Plain user without real_estate group -> 403
+        self.authenticate('api_plain_test', 'api_plain_test_pw')
+        res = self._post_empty(f'/real_estate/api/properties/{self.prop.id}/sold')
+        self.assertEqual(res.status_code, 403)
+
+        # Agent workflow on own property
+        self.authenticate('api_agent_test', 'api_agent_test_pw')
+        created = self._post_json('/real_estate/api/properties', {
+            'name': 'Lifecycle Villa',
+            'expected_price': 300000,
+        })
+        self.assertEqual(created.status_code, 201)
+        prop_id = created.json()['id']
+
+        # Selling without accepted offer -> 409
+        res = self._post_empty(f'/real_estate/api/properties/{prop_id}/sold')
+        self.assertEqual(res.status_code, 409)
+        self.assertEqual(res.json()['error'], 'conflict')
+        self.assertIn('no accepted offer', res.json()['message'].lower())
+
+        offer_a = self._post_json(f'/real_estate/api/properties/{prop_id}/offers', {
+            'partner_id': self.partner.id,
+            'price': 290000,
+        }).json()['id']
+        offer_b = self._post_json(f'/real_estate/api/properties/{prop_id}/offers', {
+            'partner_id': self.partner.id,
+            'price': 280000,
+        }).json()['id']
+
+        # Wrong HTTP method -> 405
+        res = self.url_open(f'/real_estate/api/offers/{offer_a}/accept')
+        self.assertEqual(res.status_code, 405)
+
+        # Accept offer A -> 200
+        res = self._post_empty(f'/real_estate/api/offers/{offer_a}/accept')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()['state'], 'accepted')
+        prop_rec = self.env['real.estate.property'].browse(prop_id)
+        self.assertEqual(prop_rec.buyer_id, self.partner)
+        self.assertEqual(prop_rec.selling_price, 290000)
+
+        # Accept offer B when A is already accepted -> 409
+        res = self._post_empty(f'/real_estate/api/offers/{offer_b}/accept')
+        self.assertEqual(res.status_code, 409)
+
+        # Accept offer A again (double call) -> 409
+        res = self._post_empty(f'/real_estate/api/offers/{offer_a}/accept')
+        self.assertEqual(res.status_code, 409)
+
+        # Refuse accepted offer A -> 409
+        res = self._post_empty(f'/real_estate/api/offers/{offer_a}/refuse')
+        self.assertEqual(res.status_code, 409)
+
+        # Refuse offer B -> 200, then refuse again -> 409
+        res = self._post_empty(f'/real_estate/api/offers/{offer_b}/refuse')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()['state'], 'refused')
+
+        res = self._post_empty(f'/real_estate/api/offers/{offer_b}/refuse')
+        self.assertEqual(res.status_code, 409)
+
+        # Sold property -> 200 (also verifies invoice_count if real_estate_account installed)
+        res = self._post_empty(f'/real_estate/api/properties/{prop_id}/sold')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()['state'], 'sold')
+        if 'invoice_count' in res.json():
+            self.assertEqual(res.json()['invoice_count'], 2)
+
+        # Sold again (double call) -> 409
+        res = self._post_empty(f'/real_estate/api/properties/{prop_id}/sold')
+        self.assertEqual(res.status_code, 409)
+
+        # Cancel sold property -> 409
+        res = self._post_empty(f'/real_estate/api/properties/{prop_id}/cancel')
+        self.assertEqual(res.status_code, 409)
+
+        # Cancel draft/listed property and double-cancel -> 200 then 409
+        cancel_target = self._post_json('/real_estate/api/properties', {
+            'name': 'Cancelable House',
+            'expected_price': 150000,
+        }).json()['id']
+        res = self._post_empty(f'/real_estate/api/properties/{cancel_target}/cancel')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()['state'], 'cancelled')
+        res = self._post_empty(f'/real_estate/api/properties/{cancel_target}/cancel')
+        self.assertEqual(res.status_code, 409)
+
+        # Non-existent IDs -> 404
+        res = self._post_empty('/real_estate/api/offers/9999999/accept')
+        self.assertEqual(res.status_code, 404)
+        res = self._post_empty('/real_estate/api/properties/9999999/sold')
+        self.assertEqual(res.status_code, 404)
+
+    def test_action_endpoints_agent_isolation(self):
+        other_offer = self.env['real.estate.offer'].with_user(self.other_agent_user).create({
+            'property_id': self.other_prop.id,
+            'partner_id': self.partner.id,
+            'price': 115000.0,
+        })
+
+        self.authenticate('api_agent_test', 'api_agent_test_pw')
+        for path in (
+            f'/real_estate/api/offers/{other_offer.id}/accept',
+            f'/real_estate/api/offers/{other_offer.id}/refuse',
+            f'/real_estate/api/properties/{self.other_prop.id}/sold',
+            f'/real_estate/api/properties/{self.other_prop.id}/cancel',
+        ):
+            res = self._post_empty(path)
+            self.assertEqual(res.status_code, 404, msg=f'Expected 404 for {path}')

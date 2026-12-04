@@ -31,7 +31,7 @@ class RealEstateApi(http.Controller):
             return self._error('unauthorized', 'login required', 401)
         return None
 
-    def _run_safely(self, action, forbidden_message):
+    def _run_safely(self, action, forbidden_message, rule_status=422):
         """Run a write operation in a savepoint and turn failures into JSON errors.
         Returns (result, None) on success or (None, error_response) on failure."""
         try:
@@ -40,7 +40,8 @@ class RealEstateApi(http.Controller):
         except AccessError:
             return None, self._error('forbidden', forbidden_message, 403)
         except (ValidationError, UserError) as exc:
-            return None, self._error('validation_error', str(exc), 422)
+            code = 'conflict' if rule_status == 409 else 'validation_error'
+            return None, self._error(code, str(exc), rule_status)
         except IntegrityError:
             _logger.warning('Database rule violated in API call', exc_info=True)
             return None, self._error(
@@ -366,3 +367,81 @@ class RealEstateApi(http.Controller):
             return error
 
         return request.make_json_response(self._serialize_offer(offer), status=201)
+
+    def _offer_action(self, offer_id, method_name, forbidden_message):
+        denied = self._require_login()
+        if denied:
+            return denied
+
+        try:
+            offer = request.env['real.estate.offer'].search(
+                [('id', '=', offer_id)], limit=1,
+            )
+        except AccessError:
+            return self._error('forbidden', 'You are not allowed to access offers', 403)
+        if not offer:
+            return self._error('not_found', 'Offer not found', 404)
+
+        _, error = self._run_safely(
+            getattr(offer, method_name), forbidden_message, rule_status=409,
+        )
+        if error:
+            return error
+        return request.make_json_response(self._serialize_offer(offer))
+
+    def _property_action(self, property_id, method_name, forbidden_message):
+        denied = self._require_login()
+        if denied:
+            return denied
+
+        try:
+            prop = request.env['real.estate.property'].search(
+                [('id', '=', property_id)], limit=1,
+            )
+        except AccessError:
+            return self._error('forbidden', 'You are not allowed to access properties', 403)
+        if not prop:
+            return self._error('not_found', 'Property not found', 404)
+
+        _, error = self._run_safely(
+            getattr(prop, method_name), forbidden_message, rule_status=409,
+        )
+        if error:
+            return error
+        return request.make_json_response(self._serialize_property(prop))
+
+    @http.route(
+        '/real_estate/api/offers/<int:offer_id>/accept',
+        type='http', auth='public', methods=['POST'], csrf=False,
+    )
+    def accept_offer(self, offer_id, **params):
+        return self._offer_action(
+            offer_id, 'action_accept', 'You are not allowed to accept this offer',
+        )
+
+    @http.route(
+        '/real_estate/api/offers/<int:offer_id>/refuse',
+        type='http', auth='public', methods=['POST'], csrf=False,
+    )
+    def refuse_offer(self, offer_id, **params):
+        return self._offer_action(
+            offer_id, 'action_refuse', 'You are not allowed to refuse this offer',
+        )
+
+    @http.route(
+        '/real_estate/api/properties/<int:property_id>/sold',
+        type='http', auth='public', methods=['POST'], csrf=False,
+    )
+    def sell_property(self, property_id, **params):
+        return self._property_action(
+            property_id, 'action_sold', 'You are not allowed to sell this property',
+        )
+
+    @http.route(
+        '/real_estate/api/properties/<int:property_id>/cancel',
+        type='http', auth='public', methods=['POST'], csrf=False,
+    )
+    def cancel_property(self, property_id, **params):
+        return self._property_action(
+            property_id, 'action_cancel', 'You are not allowed to cancel this property',
+        )
