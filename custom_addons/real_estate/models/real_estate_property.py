@@ -78,6 +78,8 @@ class RealEstateProperty(models.Model):
 
     def action_sold(self):
         for record in self:
+            if record.state == 'sold':
+                raise UserError("Property is already sold.")
             if record.state == 'cancelled':
                 raise UserError("Cancelled property cannot be sold.")
             if not record.offer_ids.filtered(lambda o: o.state == 'accepted'):
@@ -89,6 +91,8 @@ class RealEstateProperty(models.Model):
         for record in self:
             if record.state == 'sold':
                 raise UserError("Sold property cannot be cancelled.")
+            if record.state == 'cancelled':
+                raise UserError("Property is already cancelled.")
             record.offer_ids.filtered(lambda o: o.state == 'accepted').write({'state': 'refused'})
             record.write({
                 'state': 'cancelled',

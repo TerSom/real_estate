@@ -45,6 +45,8 @@ class RealEstateOffer(models.Model):
             prop = record.property_id
             if prop.state in ('sold', 'cancelled'):
                 raise UserError("Cannot accept an offer on a sold or cancelled property.")
+            if record.state == 'refused':
+                raise UserError("Cannot accept a refused offer.")
             if prop.offer_ids.filtered(lambda o: o.state == 'accepted'):
                 raise UserError("This property already has an accepted offer.")
             record.state = 'accepted'
@@ -56,6 +58,12 @@ class RealEstateOffer(models.Model):
 
     def action_refuse(self):
         for record in self:
+            if record.property_id.state in ('sold', 'cancelled'):
+                raise UserError("Cannot refuse an offer on a sold or cancelled property.")
+            if record.state == 'accepted':
+                raise UserError("Cannot refuse an accepted offer.")
+            if record.state == 'refused':
+                raise UserError("Offer is already refused.")
             record.state = 'refused'
 
     @api.model_create_multi
