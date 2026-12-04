@@ -24,16 +24,6 @@ patch(NavBar.prototype, {
         useBus(routerBus, 'ROUTE_CHANGE', this._onRouteChange.bind(this));
     },
     /**
-     * Override item selection to open the dashboard when the current app brand module name is clicked.
-     */
-    onNavBarDropdownItemSelection(menu) {
-        if (menu && this.currentApp && menu.id === this.currentApp.id) {
-            this._onClickCustomAction();
-            return;
-        }
-        super.onNavBarDropdownItemSelection(menu);
-    },
-    /**
      * Handles route changes by resetting the dashboard view flag and ensuring the main navbar is displayed.
      *
      * This method is called whenever a route change event is detected.
