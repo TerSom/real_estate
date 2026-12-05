@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 from odoo.tests import HttpCase, tagged
@@ -15,25 +16,21 @@ class TestRealEstateApi(HttpCase):
         cls.agent_user = cls.env['res.users'].create({
             'name': 'API Agent',
             'login': 'api_agent_test',
-            'password': 'api_agent_test_pw',
             'group_ids': [(6, 0, [cls.env.ref('base.group_user').id, cls.agent_group.id])],
         })
         cls.other_agent_user = cls.env['res.users'].create({
             'name': 'API Other Agent',
             'login': 'api_other_agent_test',
-            'password': 'api_other_agent_test_pw',
             'group_ids': [(6, 0, [cls.env.ref('base.group_user').id, cls.agent_group.id])],
         })
         cls.manager_user = cls.env['res.users'].create({
             'name': 'API Manager',
             'login': 'api_manager_test',
-            'password': 'api_manager_test_pw',
             'group_ids': [(6, 0, [cls.env.ref('base.group_user').id, cls.manager_group.id])],
         })
         cls.plain_user = cls.env['res.users'].create({
             'name': 'API Plain User',
             'login': 'api_plain_test',
-            'password': 'api_plain_test_pw',
             'group_ids': [(6, 0, [cls.env.ref('base.group_user').id])],
         })
         cls.partner = cls.env['res.partner'].create({'name': 'API Buyer'})
@@ -63,6 +60,12 @@ class TestRealEstateApi(HttpCase):
         sold_offer.action_accept()
         cls.sold_prop.action_sold()
 
+    def _use_api_key(self, user):
+        key = self.env['res.users.apikeys'].with_user(user)._generate(
+            'rpc', 'Real Estate HTTP test', datetime.now() + timedelta(hours=1),
+        )
+        self.opener.headers['Authorization'] = f'Bearer {key}'
+
     def _post_json(self, path, payload, raw=None):
         data = raw if raw is not None else json.dumps(payload)
         return self.url_open(
@@ -84,15 +87,26 @@ class TestRealEstateApi(HttpCase):
     def _post_empty(self, path):
         return self.opener.post(self.base_url() + path)
 
+    def test_invalid_bearer_key_is_rejected(self):
+        res = self.url_open('/real_estate/api/properties', headers={'Authorization': 'Bearer invalid'})
+        self.assertEqual(res.status_code, 401, res.text)
+
+    def test_whoami_returns_key_owner_without_session_cookie(self):
+        self._use_api_key(self.agent_user)
+        res = self.url_open('/real_estate/api/whoami')
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()['id'], self.agent_user.id)
+        self.assertNotIn('session_id', res.cookies)
+
     def test_list_properties_auth_and_filters(self):
         res = self.url_open('/real_estate/api/properties')
         self.assertEqual(res.status_code, 401)
 
-        self.authenticate('api_plain_test', 'api_plain_test_pw')
+        self._use_api_key(self.plain_user)
         res = self.url_open('/real_estate/api/properties')
         self.assertEqual(res.status_code, 403)
 
-        self.authenticate('api_agent_test', 'api_agent_test_pw')
+        self._use_api_key(self.agent_user)
         res = self.url_open('/real_estate/api/properties?state=bogus')
         self.assertEqual(res.status_code, 400)
 
@@ -103,9 +117,22 @@ class TestRealEstateApi(HttpCase):
         self.assertEqual(res.status_code, 200)
         ids = [r['id'] for r in res.json()['records']]
         self.assertIn(self.prop.id, ids)
+        self.assertNotIn(self.other_prop.id, ids)
+
+    def test_create_property_rejects_state(self):
+        self._use_api_key(self.agent_user)
+
+        res = self._post_json('/real_estate/api/properties', {
+            'name': 'API Property With Explicit State',
+            'expected_price': 100000,
+            'state': 'sold',
+        })
+
+        self.assertEqual(res.status_code, 400, res.text)
+        self.assertEqual(res.json()['details']['state'], 'field not allowed')
 
     def test_create_property_validation_and_success(self):
-        self.authenticate('api_agent_test', 'api_agent_test_pw')
+        self._use_api_key(self.agent_user)
 
         res = self.url_open('/real_estate/api/properties', data='{}')
         self.assertEqual(res.status_code, 415)
@@ -160,8 +187,43 @@ class TestRealEstateApi(HttpCase):
         self.assertFalse(res.json()['garden'])
         self.assertIsNone(res.json()['garden_area'])
 
+    def test_create_and_update_property_tags(self):
+        tag_a, tag_b = self.env['real.estate.tag'].create([
+            {'name': 'API Beachfront'}, {'name': 'API Renovated'},
+        ])
+        self._use_api_key(self.agent_user)
+        res = self._post_json('/real_estate/api/properties', {
+            'name': 'Tagged Villa', 'expected_price': 250000, 'tag_ids': [tag_a.id, tag_b.id],
+        })
+        self.assertEqual(res.status_code, 201, res.text)
+        self.assertCountEqual(res.json()['tags'], [tag_a.name, tag_b.name])
+        path = f"/real_estate/api/properties/{res.json()['id']}"
+
+        for payload, expected in (
+            ({'name': 'Renamed Villa'}, [tag_a.name, tag_b.name]),
+            ({'tag_ids': [tag_b.id]}, [tag_b.name]),
+            ({'tag_ids': []}, []),
+        ):
+            with self.subTest(payload=payload):
+                res = self._patch_json(path, payload)
+                self.assertEqual(res.status_code, 200, res.text)
+                self.assertCountEqual(res.json()['tags'], expected)
+        self.assertEqual((tag_a | tag_b).exists(), tag_a | tag_b)
+
+    def test_property_rejects_invalid_tag_ids(self):
+        self._use_api_key(self.agent_user)
+        path = f'/real_estate/api/properties/{self.prop.id}'
+        for tag_ids in (None, 1, [True], ['1'], [0], [[6, 0, []]]):
+            with self.subTest(tag_ids=tag_ids):
+                res = self._patch_json(path, {'tag_ids': tag_ids})
+                self.assertEqual(res.status_code, 400, res.text)
+                self.assertEqual(res.json()['details']['tag_ids'], 'must be a list of positive integer IDs')
+        res = self._patch_json(path, {'tag_ids': [2147483648]})
+        self.assertEqual(res.status_code, 400, res.text)
+        self.assertEqual(res.json()['details']['tag_ids'], 'contains an unknown property tag')
+
     def test_create_offer_prevention_and_success(self):
-        self.authenticate('api_agent_test', 'api_agent_test_pw')
+        self._use_api_key(self.agent_user)
 
         res = self._post_json('/real_estate/api/properties/9999999/offers', {
             'partner_id': self.partner.id,
@@ -199,7 +261,7 @@ class TestRealEstateApi(HttpCase):
     def test_integrity_error_returns_json_422(self):
         from odoo.addons.real_estate.controllers.main import RealEstateApi
 
-        self.authenticate('api_agent_test', 'api_agent_test_pw')
+        self._use_api_key(self.agent_user)
         with patch.object(
             RealEstateApi,
             '_validate_offer_vals',
@@ -214,7 +276,7 @@ class TestRealEstateApi(HttpCase):
         self.assertEqual(res.json()['message'], 'The data violates a database rule')
 
     def test_update_property_patch_and_agent_isolation(self):
-        self.authenticate('api_agent_test', 'api_agent_test_pw')
+        self._use_api_key(self.agent_user)
 
         res = self._patch_json(f'/real_estate/api/properties/{self.prop.id}', {})
         self.assertEqual(res.status_code, 400)
@@ -253,7 +315,7 @@ class TestRealEstateApi(HttpCase):
         self.assertEqual(res.json()['expected_price'], 800000)
         self.assertEqual(res.json()['postcode'], '54321')
 
-        self.authenticate('api_manager_test', 'api_manager_test_pw')
+        self._use_api_key(self.manager_user)
         res = self._patch_json(
             f'/real_estate/api/properties/{self.sold_prop.id}',
             {'expected_price': 999999},
@@ -262,11 +324,11 @@ class TestRealEstateApi(HttpCase):
         self.assertIn('sold property cannot be modified', res.json()['message'].lower())
 
     def test_delete_property_rules_and_permissions(self):
-        self.authenticate('api_agent_test', 'api_agent_test_pw')
+        self._use_api_key(self.agent_user)
         res = self._delete(f'/real_estate/api/properties/{self.prop.id}')
         self.assertEqual(res.status_code, 403)
 
-        self.authenticate('api_manager_test', 'api_manager_test_pw')
+        self._use_api_key(self.manager_user)
         res = self._delete('/real_estate/api/properties/9999999')
         self.assertEqual(res.status_code, 404)
 
@@ -302,12 +364,12 @@ class TestRealEstateApi(HttpCase):
         self.assertEqual(res.status_code, 401)
 
         # Plain user without real_estate group -> 403
-        self.authenticate('api_plain_test', 'api_plain_test_pw')
+        self._use_api_key(self.plain_user)
         res = self._post_empty(f'/real_estate/api/properties/{self.prop.id}/sold')
         self.assertEqual(res.status_code, 403)
 
         # Agent workflow on own property
-        self.authenticate('api_agent_test', 'api_agent_test_pw')
+        self._use_api_key(self.agent_user)
         created = self._post_json('/real_estate/api/properties', {
             'name': 'Lifecycle Villa',
             'expected_price': 300000,
@@ -401,7 +463,7 @@ class TestRealEstateApi(HttpCase):
             'price': 115000.0,
         })
 
-        self.authenticate('api_agent_test', 'api_agent_test_pw')
+        self._use_api_key(self.agent_user)
         for path in (
             f'/real_estate/api/offers/{other_offer.id}/accept',
             f'/real_estate/api/offers/{other_offer.id}/refuse',
