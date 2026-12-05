@@ -2,15 +2,22 @@ import logging
 import math
 from psycopg2 import IntegrityError
 
-from odoo import http
+from odoo import Command, http
 from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.http import request
 
 _logger = logging.getLogger(__name__)
 
+ROUTE_OPTS = {
+    'type': 'http',
+    'auth': 'bearer',
+    'bearer_scope': 'rpc',
+    'csrf': False,
+}
+
 PROPERTY_CREATE_FIELDS = {
     'name', 'description', 'postcode', 'expected_price',
-    'bedrooms', 'living_area', 'garden', 'garden_area', 'type_id',
+    'bedrooms', 'living_area', 'garden', 'garden_area', 'type_id', 'tag_ids',
 }
 
 PROPERTY_STATES = {'draft', 'listed', 'sold', 'cancelled'}
@@ -22,7 +29,7 @@ class RealEstateApi(http.Controller):
 
     @http.route(
         '/real_estate/api/whoami',
-        type='http', auth='bearer', bearer_scope='rpc', methods=['GET'],
+        methods=['GET'], **ROUTE_OPTS,
     )
     def whoami(self):
         user = request.env.user
@@ -35,11 +42,6 @@ class RealEstateApi(http.Controller):
         if details:
             payload['details'] = details
         return request.make_json_response(payload, status=status)
-
-    def _require_login(self):
-        if request.env.user._is_public():
-            return self._error('unauthorized', 'login required', 401)
-        return None
 
     def _run_safely(self, action, forbidden_message, rule_status=422):
         """Run a write operation in a savepoint and turn failures into JSON errors.
@@ -172,6 +174,20 @@ class RealEstateApi(http.Controller):
                 problems['type_id'] = 'unknown property type'
 
         vals = {k: v for k, v in body.items() if k in PROPERTY_CREATE_FIELDS}
+        if 'tag_ids' in vals:
+            tag_ids = vals.pop('tag_ids')
+            if not isinstance(tag_ids, list) or not all(
+                self._is_valid_int(tag_id) and tag_id > 0 for tag_id in tag_ids
+            ):
+                problems['tag_ids'] = 'must be a list of positive integer IDs'
+            elif tag_ids and (
+                any(tag_id > 2**31 - 1 for tag_id in tag_ids)
+                or set(request.env['real.estate.tag'].search([('id', 'in', tag_ids)]).ids) != set(tag_ids)
+            ):
+                problems['tag_ids'] = 'contains an unknown property tag'
+            else:
+                vals['tag_ids'] = [Command.set(tag_ids)]
+
         if vals.get('garden') is False and 'garden_area' not in vals:
             vals['garden_area'] = 0
         if isinstance(vals.get('name'), str):
@@ -204,12 +220,8 @@ class RealEstateApi(http.Controller):
 
         return {k: v for k, v in body.items() if k in OFFER_CREATE_FIELDS}, problems
 
-    @http.route('/real_estate/api/properties', type='http', auth='public', methods=['GET'])
+    @http.route('/real_estate/api/properties', methods=['GET'], **ROUTE_OPTS)
     def list_properties(self, **params):
-        denied = self._require_login()
-        if denied:
-            return denied
-
         try:
             limit = max(1, min(int(params.get('limit', 20)), 100))
             offset = max(0, int(params.get('offset', 0)))
@@ -239,12 +251,8 @@ class RealEstateApi(http.Controller):
             'records': [self._serialize_property(p) for p in records],
         })
 
-    @http.route('/real_estate/api/properties', type='http', auth='public', methods=['POST'], csrf=False)
+    @http.route('/real_estate/api/properties', methods=['POST'], **ROUTE_OPTS)
     def create_property(self, **params):
-        denied = self._require_login()
-        if denied:
-            return denied
-
         body, err = self._parse_json_request()
         if err:
             return err
@@ -269,13 +277,9 @@ class RealEstateApi(http.Controller):
 
     @http.route(
         '/real_estate/api/properties/<int:property_id>',
-        type='http', auth='public', methods=['PATCH'], csrf=False,
+        methods=['PATCH'], **ROUTE_OPTS,
     )
     def update_property(self, property_id, **params):
-        denied = self._require_login()
-        if denied:
-            return denied
-
         try:
             prop = request.env['real.estate.property'].search(
                 [('id', '=', property_id)], limit=1,
@@ -311,13 +315,9 @@ class RealEstateApi(http.Controller):
 
     @http.route(
         '/real_estate/api/properties/<int:property_id>',
-        type='http', auth='public', methods=['DELETE'], csrf=False,
+        methods=['DELETE'], **ROUTE_OPTS,
     )
     def delete_property(self, property_id, **params):
-        denied = self._require_login()
-        if denied:
-            return denied
-
         try:
             prop = request.env['real.estate.property'].search(
                 [('id', '=', property_id)], limit=1,
@@ -336,12 +336,8 @@ class RealEstateApi(http.Controller):
 
         return request.make_response('', status=204)
 
-    @http.route('/real_estate/api/properties/<int:property_id>/offers', type='http', auth='public', methods=['POST'], csrf=False)
+    @http.route('/real_estate/api/properties/<int:property_id>/offers', methods=['POST'], **ROUTE_OPTS)
     def create_offer(self, property_id, **params):
-        denied = self._require_login()
-        if denied:
-            return denied
-
         try:
             prop = request.env['real.estate.property'].search(
                 [('id', '=', property_id)], limit=1,
@@ -379,10 +375,6 @@ class RealEstateApi(http.Controller):
         return request.make_json_response(self._serialize_offer(offer), status=201)
 
     def _offer_action(self, offer_id, method_name, forbidden_message):
-        denied = self._require_login()
-        if denied:
-            return denied
-
         try:
             offer = request.env['real.estate.offer'].search(
                 [('id', '=', offer_id)], limit=1,
@@ -400,10 +392,6 @@ class RealEstateApi(http.Controller):
         return request.make_json_response(self._serialize_offer(offer))
 
     def _property_action(self, property_id, method_name, forbidden_message):
-        denied = self._require_login()
-        if denied:
-            return denied
-
         try:
             prop = request.env['real.estate.property'].search(
                 [('id', '=', property_id)], limit=1,
@@ -422,7 +410,7 @@ class RealEstateApi(http.Controller):
 
     @http.route(
         '/real_estate/api/offers/<int:offer_id>/accept',
-        type='http', auth='public', methods=['POST'], csrf=False,
+        methods=['POST'], **ROUTE_OPTS,
     )
     def accept_offer(self, offer_id, **params):
         return self._offer_action(
@@ -431,7 +419,7 @@ class RealEstateApi(http.Controller):
 
     @http.route(
         '/real_estate/api/offers/<int:offer_id>/refuse',
-        type='http', auth='public', methods=['POST'], csrf=False,
+        methods=['POST'], **ROUTE_OPTS,
     )
     def refuse_offer(self, offer_id, **params):
         return self._offer_action(
@@ -440,7 +428,7 @@ class RealEstateApi(http.Controller):
 
     @http.route(
         '/real_estate/api/properties/<int:property_id>/sold',
-        type='http', auth='public', methods=['POST'], csrf=False,
+        methods=['POST'], **ROUTE_OPTS,
     )
     def sell_property(self, property_id, **params):
         return self._property_action(
@@ -449,7 +437,7 @@ class RealEstateApi(http.Controller):
 
     @http.route(
         '/real_estate/api/properties/<int:property_id>/cancel',
-        type='http', auth='public', methods=['POST'], csrf=False,
+        methods=['POST'], **ROUTE_OPTS,
     )
     def cancel_property(self, property_id, **params):
         return self._property_action(
