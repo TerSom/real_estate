@@ -20,6 +20,16 @@ OFFER_CREATE_FIELDS = {'partner_id', 'price', 'validity_days'}
 
 class RealEstateApi(http.Controller):
 
+    @http.route(
+        '/real_estate/api/whoami',
+        type='http', auth='bearer', bearer_scope='rpc', methods=['GET'],
+    )
+    def whoami(self):
+        user = request.env.user
+        return request.make_json_response({
+            'id': user.id, 'name': user.name, 'login': user.login,
+        })
+
     def _error(self, code, message, status, details=None):
         payload = {'error': code, 'message': message}
         if details:

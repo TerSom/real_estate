@@ -103,6 +103,19 @@ class TestRealEstateApi(HttpCase):
         self.assertEqual(res.status_code, 200)
         ids = [r['id'] for r in res.json()['records']]
         self.assertIn(self.prop.id, ids)
+        self.assertNotIn(self.other_prop.id, ids)
+
+    def test_create_property_rejects_state(self):
+        self.authenticate('api_agent_test', 'api_agent_test_pw')
+
+        res = self._post_json('/real_estate/api/properties', {
+            'name': 'API Property With Explicit State',
+            'expected_price': 100000,
+            'state': 'sold',
+        })
+
+        self.assertEqual(res.status_code, 400, res.text)
+        self.assertEqual(res.json()['details']['state'], 'field not allowed')
 
     def test_create_property_validation_and_success(self):
         self.authenticate('api_agent_test', 'api_agent_test_pw')
