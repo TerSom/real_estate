@@ -46,7 +46,8 @@ class TestApiQueryCount(TransactionCase):
         return self.cr.sql_log_count - before
 
     def test_list_serializer_query_count_is_constant(self):
+        self._count_queries(5)
         few = self._count_queries(5)
         many = self._count_queries(50)
         _logger.info('Serializer queries: 5 rows=%s, 50 rows=%s', few, many)
-        self.assertLessEqual(many, few + 2, f'5 rows: {few}, 50 rows: {many}')
+        self.assertLessEqual(many, few + 1, f'5 rows: {few}, 50 rows: {many}')
