@@ -89,7 +89,28 @@ class RealEstateApi(http.Controller):
             )
         return body, None
 
-    def _serialize_property(self, prop):
+    def _get_offer_counts(self, properties):
+        if not properties:
+            return {}
+        return {
+            prop.id: count
+            for prop, count in properties.env['real.estate.offer']._read_group(
+                [('property_id', 'in', properties.ids)],
+                ['property_id'],
+                ['__count'],
+            )
+        }
+
+    def _serialize_properties(self, properties):
+        offer_counts = self._get_offer_counts(properties)
+        return [
+            self._serialize_property(p, offer_counts=offer_counts)
+            for p in properties
+        ]
+
+    def _serialize_property(self, prop, offer_counts=None):
+        if offer_counts is None:
+            offer_counts = self._get_offer_counts(prop)
         return {
             'id': prop.id,
             'code': prop.code,
@@ -102,6 +123,7 @@ class RealEstateApi(http.Controller):
             'postcode': prop.postcode or None,
             'type': prop.type_id.name or None,
             'tags': prop.tag_ids.mapped('name'),
+            'offer_count': offer_counts.get(prop.id, 0),
             'date_availability': (
                 prop.date_availability.isoformat() if prop.date_availability else None
             ),
@@ -248,7 +270,7 @@ class RealEstateApi(http.Controller):
             'total': total,
             'limit': limit,
             'offset': offset,
-            'records': [self._serialize_property(p) for p in records],
+            'records': self._serialize_properties(records),
         })
 
     @http.route('/real_estate/api/properties', methods=['POST'], **ROUTE_OPTS)
