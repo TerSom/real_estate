@@ -3,7 +3,7 @@ import logging
 import requests
 
 from odoo import api, models
-from odoo.exceptions import UserError
+from odoo.exceptions import AccessError, UserError
 
 _logger = logging.getLogger(__name__)
 
@@ -122,7 +122,15 @@ class PartnerRandomImport(models.AbstractModel):
 
     @api.model
     def import_users(self, total=20):
-        Partner = self.env['res.partner']
+        if not self.env.user.has_group('base.group_partner_manager'):
+            raise AccessError(self.env._('You are not allowed to import contacts.'))
+
+        total = max(1, min(int(total), MAX_IMPORT_TOTAL))
+        Partner = self.env['res.partner'].with_context(
+            active_test=False,
+            tracking_disable=True,
+            mail_create_nolog=True,
+        )
         Partner.check_access('create')
         Partner.check_access('write')
 
@@ -146,8 +154,15 @@ class PartnerRandomImport(models.AbstractModel):
             seen_ids.add(vals['external_id'])
             mapped_rows.append(vals)
 
+        invalid = len(raw_users) - len(mapped_rows)
         if not mapped_rows:
-            return {'fetched': len(raw_users), 'created': 0, 'updated': 0, 'skipped': len(raw_users)}
+            return {
+                'fetched': len(raw_users),
+                'created': 0,
+                'updated': 0,
+                'unchanged': 0,
+                'invalid': invalid,
+            }
 
         existing = {
             p.external_id: p
@@ -159,7 +174,7 @@ class PartnerRandomImport(models.AbstractModel):
 
         to_create = []
         updated = 0
-        skipped = len(raw_users) - len(mapped_rows)
+        unchanged = 0
         compare_fields = ('name', 'email', 'phone', 'street', 'city', 'zip')
 
         for vals in mapped_rows:
@@ -178,7 +193,7 @@ class PartnerRandomImport(models.AbstractModel):
                 partner.write(changes)
                 updated += 1
             else:
-                skipped += 1
+                unchanged += 1
 
         if to_create:
             Partner.create(to_create)
@@ -187,5 +202,6 @@ class PartnerRandomImport(models.AbstractModel):
             'fetched': len(raw_users),
             'created': len(to_create),
             'updated': updated,
-            'skipped': skipped,
+            'unchanged': unchanged,
+            'invalid': invalid,
         }
