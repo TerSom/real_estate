@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from odoo.exceptions import AccessError, ValidationError
+from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.tests import HttpCase, TransactionCase, tagged
 from odoo.tests.common import new_test_user
 
@@ -259,3 +259,32 @@ class TestImportWizard(TransactionCase):
             self.env['partner.random.import.wizard'].with_user(self.plain_user).create({'total': 5})
         with self.assertRaises(AccessError):
             self.env['partner.random.import'].with_user(self.plain_user).import_users(5)
+
+
+@tagged('post_install', '-at_install')
+class TestImportCron(TransactionCase):
+
+    def test_cron_logs_service_errors_instead_of_raising(self):
+        import_batch = (
+            'odoo.addons.partner_random_import.models.partner_random_import'
+            '.PartnerRandomImport._import_batch'
+        )
+        service_logger = 'odoo.addons.partner_random_import.models.partner_random_import'
+        service = self.env['partner.random.import']
+        with (
+            patch(import_batch, side_effect=UserError('service down')),
+            self.assertLogs(service_logger, level='WARNING'),
+        ):
+            service._cron_import_users()
+
+    def test_cron_uses_configured_total(self):
+        import_batch = (
+            'odoo.addons.partner_random_import.models.partner_random_import'
+            '.PartnerRandomImport._import_batch'
+        )
+        self.env['ir.config_parameter'].sudo().set_int(
+            'partner_random_import.cron_total', 7,
+        )
+        with patch(import_batch, return_value={}) as mocked:
+            self.env['partner.random.import']._cron_import_users()
+        mocked.assert_called_once_with(7)

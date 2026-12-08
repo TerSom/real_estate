@@ -7,6 +7,7 @@
     'depends': ['base'],
     'data': [
         'security/ir.access.csv',
+        'data/partner_random_import_cron.xml',
         'views/partner_random_import_views.xml',
     ],
     'installable': True,

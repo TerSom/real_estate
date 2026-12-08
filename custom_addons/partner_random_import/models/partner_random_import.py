@@ -210,3 +210,14 @@ class PartnerRandomImport(models.AbstractModel):
             'unchanged': unchanged,
             'invalid': invalid,
         }
+
+    @api.model
+    def _cron_import_users(self):
+        params = self.env['ir.config_parameter'].sudo()
+        total = max(1, min(params.get_int('partner_random_import.cron_total', 20), MAX_IMPORT_TOTAL))
+        try:
+            result = self._import_batch(total)
+        except UserError as exc:
+            _logger.warning('Scheduled random user import failed: %s', exc)
+            return
+        _logger.info('Scheduled random user import finished: %s', result)
