@@ -122,17 +122,22 @@ class PartnerRandomImport(models.AbstractModel):
 
     @api.model
     def import_users(self, total=20):
+        """Entry point for users (wizard, RPC): checks rights, then imports."""
         if not self.env.user.has_group('base.group_partner_manager'):
             raise AccessError(self.env._('You are not allowed to import contacts.'))
+        self.env['res.partner'].check_access('create')
+        self.env['res.partner'].check_access('write')
+        return self._import_batch(total)
 
+    @api.model
+    def _import_batch(self, total):
+        """Core import. The caller is responsible for authorization."""
         total = max(1, min(int(total), MAX_IMPORT_TOTAL))
         Partner = self.env['res.partner'].with_context(
             active_test=False,
             tracking_disable=True,
             mail_create_nolog=True,
         )
-        Partner.check_access('create')
-        Partner.check_access('write')
 
         raw_users = self._fetch_users(total)
         nat_codes = {
