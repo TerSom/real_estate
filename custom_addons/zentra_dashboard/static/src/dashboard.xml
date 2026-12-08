@@ -1,0 +1,249 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="zentra_dashboard.Overview">
+        <main class="o_zentra_dashboard" t-att-class="{'o_zentra_dashboard--demo': this.state.demo}">
+            <div class="zd-shell">
+                <header class="zd-top">
+                    <div class="zd-brand"><span class="zd-brand-mark" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 12V7l5-4 5 4v5H3Z M7 12V9h2v3"/></svg></span> Real Estate</div>
+                    <nav class="zd-nav" aria-label="Real Estate navigation">
+                        <span class="zd-nav-active" aria-current="page">Overview</span>
+                        <t t-foreach="this.nav" t-as="item" t-key="item[1]">
+                            <button t-if="this.canNavigate(item[1])" type="button" t-on-click="() => this.openNav(item[1])" t-out="item[0]"/>
+                        </t>
+                    </nav>
+                    <button type="button" class="zd-mode" t-att-aria-pressed="this.state.demo ? 'true' : 'false'" t-on-click="this.setDemo">
+                        <span class="zd-mode-dot" aria-hidden="true"/>
+                        <t t-if="this.state.demo">Demo data</t><t t-else="">Live data</t>
+                    </button>
+                </header>
+
+                <div class="zd-toolbar">
+                    <div class="zd-heading">
+                        <h1>Overview</h1>
+                        <button type="button" class="zd-icon-button" title="Refresh overview" aria-label="Refresh overview" t-on-click="this.change" t-att-disabled="this.state.pending">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg>
+                        </button>
+                    </div>
+                    <form class="zd-filters" t-on-submit.prevent="this.change" t-if="this.state.dates.length">
+                        <fieldset class="zd-range"><legend>Current period</legend>
+                            <input type="date" aria-label="Current period start" required="required" t-att-value="this.state.dates[0]" t-on-input="(ev) => this.setDate(0, ev.target.value)"/>
+                            <span aria-hidden="true">–</span>
+                            <input type="date" aria-label="Current period end" required="required" t-att-value="this.state.dates[1]" t-on-input="(ev) => this.setDate(1, ev.target.value)"/>
+                        </fieldset>
+                        <span class="zd-compare" aria-hidden="true">compared to</span>
+                        <fieldset class="zd-range"><legend>Comparison period</legend>
+                            <input type="date" aria-label="Comparison period start" required="required" t-att-value="this.state.dates[2]" t-on-input="(ev) => this.setDate(2, ev.target.value)"/>
+                            <span aria-hidden="true">–</span>
+                            <input type="date" aria-label="Comparison period end" required="required" t-att-value="this.state.dates[3]" t-on-input="(ev) => this.setDate(3, ev.target.value)"/>
+                        </fieldset>
+                        <label class="zd-interval"><span>Interval</span>
+                            <select t-att-value="this.state.granularity" t-on-change="(ev) => this.setGranularity(ev.target.value)"><option value="day">Daily</option><option value="week">Weekly</option><option value="month">Monthly</option></select>
+                        </label>
+                        <button class="zd-apply" type="submit" t-att-disabled="this.state.pending">Apply</button>
+                    </form>
+                    <div class="zd-widget-control">
+                        <button type="button" class="zd-secondary" t-on-click="() => this.state.settings = !this.state.settings" t-att-aria-expanded="this.state.settings ? 'true' : 'false'">Add widget <span aria-hidden="true">+</span></button>
+                        <fieldset t-if="this.state.settings" class="zd-widget-panel">
+                            <legend>Visible widgets</legend>
+                            <label t-foreach="Object.keys(this.widgets)" t-as="key" t-key="key">
+                                <input type="checkbox" t-att-checked="!this.state.hidden[key]" t-on-change="() => this.toggleWidget(key)"/>
+                                <t t-out="this.widgets[key]"/>
+                            </label>
+                        </fieldset>
+                    </div>
+                </div>
+
+                <div t-if="this.state.demo" class="zd-demo-note" role="status">Demo mode · Illustrative numbers, not actual records.</div>
+                <div t-if="this.state.pending" class="zd-status" role="status">Loading overview…</div>
+                <div t-elif="this.state.error" class="zd-status" role="alert"><t t-out="this.state.error"/> <button type="button" class="zd-secondary" t-on-click="this.change">Retry</button></div>
+                <t t-elif="this.state.data">
+                    <t t-set="period" t-value="this.state.data.periods[0]"/>
+                    <t t-set="comparison" t-value="this.state.data.periods[1]"/>
+                    <div t-if="Object.keys(this.widgets).every((key) => this.state.hidden[key])" class="zd-status">All widgets are hidden. Use Add widget to show them again.</div>
+                    <div class="zd-grid">
+                        <section t-if="!this.state.hidden.funnel" class="zd-card zd-funnel" aria-label="Sales Funnel">
+                            <t t-call="zentra_dashboard.CardHeader" widget="'funnel'"/>
+                            <p class="zd-caption">Current status of properties that received an offer in the selected period.</p>
+                            <t t-set="chart" t-value="this.pipeline()"/>
+                            <t t-if="this.state.tables.funnel">
+                                <div class="zd-scroll"><table class="zd-table" aria-label="Sales funnel data">
+                                    <thead><tr><th>Stage</th><th>Current</th><th>Comparison</th><th>Conversion</th></tr></thead>
+                                    <tbody><tr t-foreach="chart.stages" t-as="stage" t-key="stage.tag">
+                                        <th scope="row"><button type="button" class="zd-text-button" t-att-disabled="this.state.demo || stage.value == null" t-on-click="() => this.drill('funnel', stage_index)" t-out="stage.label"/></th>
+                                        <td t-out="this.format(stage.value)"/><td t-out="this.format(comparison.funnel[stage_index])"/><td t-out="this.percent(stage.conversion)"/>
+                                    </tr></tbody>
+                                </table></div>
+                            </t>
+                            <div t-else="" class="zd-funnel-scroll" tabindex="0" role="group" aria-label="Funnel chart">
+                                <div class="zd-funnel-chart">
+                                    <div class="zd-stage-row">
+                                        <button t-foreach="chart.stages" t-as="stage" t-key="stage.tag" type="button" class="zd-stage"
+                                                t-att-class="{'zd-stage-active': this.state.activeStage === stage_index}"
+                                                t-on-mouseenter="() => this.state.activeStage = stage_index" t-on-mouseleave="() => this.state.activeStage = null"
+                                                t-on-focus="() => this.state.activeStage = stage_index" t-on-blur="() => this.state.activeStage = null"
+                                                t-on-click="() => this.drill('funnel', stage_index)" t-att-aria-disabled="this.state.demo || stage.value == null ? 'true' : 'false'">
+                                            <span t-out="stage.label"/><strong t-out="this.format(stage.value, true)"/>
+                                            <small t-if="stage.value == null">No invoice access</small>
+                                        </button>
+                                    </div>
+                                    <svg class="zd-funnel-svg" viewBox="0 0 720 188" preserveAspectRatio="none" aria-hidden="true">
+                                        <defs>
+                                            <linearGradient t-att-id="this.svgId + '-fade'" x2="0%" y2="100%"><stop stop-color="#2563eb"/><stop offset="1" stop-color="#d9e8ff"/></linearGradient>
+                                            <linearGradient t-att-id="this.svgId + '-active'" x1="0%" y1="100%" x2="100%" y2="0%"><stop stop-color="#459bff"/><stop offset="1" stop-color="#1537d1"/></linearGradient>
+                                            <pattern t-att-id="this.svgId + '-hatch'" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(40)"><path d="M0 0V7" stroke="white" stroke-width="2" opacity=".75"/></pattern>
+                                        </defs>
+                                        <g t-foreach="chart.ticks" t-as="tick" t-key="tick.value">
+                                            <line x1="43" x2="720" t-att-y1="tick.y" t-att-y2="tick.y" class="zd-rule"/>
+                                            <text x="0" t-att-y="tick.y + 4" t-out="this.format(tick.value, true)"/>
+                                        </g>
+                                        <g t-foreach="chart.stages" t-as="stage" t-key="stage.tag">
+                                            <polygon t-if="stage.link" t-att-points="stage.link" fill="#2563eb" opacity=".14"/>
+                                            <rect t-if="stage.value > 0" t-att-x="stage.x" t-att-y="stage.top" width="113" t-att-height="180 - stage.top" t-att-fill="'url(#' + this.svgId + (this.state.activeStage === stage_index ? '-active)' : '-fade)')"/>
+                                            <rect t-if="stage.value > 0 &amp;&amp; this.state.activeStage !== stage_index" t-att-x="stage.x" t-att-y="stage.top" width="113" t-att-height="180 - stage.top" t-att-fill="'url(#' + this.svgId + '-hatch)'"/>
+                                            <rect t-if="stage.value > 0" class="zd-stage-hit" t-att-x="stage.x" t-att-y="Math.min(166, stage.top)" width="113" t-att-height="180 - Math.min(166, stage.top)" fill="transparent"
+                                                  t-on-pointerenter="() => this.state.activeStage = stage_index" t-on-pointerleave="() => this.state.activeStage = null" t-on-click="() => this.drill('funnel', stage_index)"/>
+                                        </g>
+                                    </svg>
+                                    <div t-if="this.state.activeStage != null" class="zd-chart-tip" aria-live="polite">
+                                        <t t-set="stage" t-value="chart.stages[this.state.activeStage]"/>
+                                        <strong t-out="stage.label"/> · <t t-out="this.format(stage.value)"/>
+                                        <t t-if="stage.conversion != null"> · Conversion: <t t-out="this.percent(stage.conversion)"/> · Drop-off: <t t-out="this.percent(100 - stage.conversion)"/></t>
+                                    </div>
+                                </div>
+                            </div>
+                            <p t-if="!period.funnel[0]" class="zd-caption zd-empty">No properties received an offer in this period.</p>
+                            <div class="zd-explore">
+                                <button class="zd-explore-toggle" type="button" t-att-aria-expanded="this.state.explore ? 'true' : 'false'" t-on-click="() => this.state.explore = !this.state.explore">
+                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 2l2 6 6 2-6 2-2 6-2-6-6-2 6-2 2-6Zm9 12 1 3 3 1-3 1-1 3-1-3-3-1 3-1 1-3Z"/></svg>
+                                    What would you like to explore next?
+                                    <svg class="zd-chevron" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path t-att-d="this.state.explore ? 'm4 10 4-4 4 4' : 'm4 6 4 4 4-4'"/></svg>
+                                </button>
+                                <t t-if="this.state.explore">
+                                    <form class="zd-explore-form" t-on-submit.prevent="this.submitExplore">
+                                        <input type="search" placeholder="Explore offer conversion with /accepted" aria-label="Explore a dashboard metric" t-att-value="this.state.query" t-on-input="(ev) => this.state.query = ev.target.value"/>
+                                        <button type="submit">Explore</button>
+                                    </form>
+                                    <div class="zd-tags" aria-label="Explore shortcuts">
+                                        <button t-foreach="this.tags" t-as="tag" t-key="tag" type="button" t-on-click="() => this.chooseTag(tag)" t-att-aria-pressed="this.state.tag === tag ? 'true' : 'false'" t-out="'/' + tag"/>
+                                    </div>
+                                    <div aria-live="polite">
+                                        <t t-set="result" t-value="this.exploreResult()"/>
+                                        <p t-if="result" class="zd-explore-result"><strong t-out="result.label"/> · <t t-out="this.format(result.value)"/>
+                                            <t t-if="result.conversion != null"> · <t t-out="this.percent(result.conversion)"/> of the prior stage</t>
+                                            <button t-if="!this.state.demo &amp;&amp; result.value != null" type="button" class="zd-text-button" t-on-click="() => this.drill(result.key, result.index)">View records</button>
+                                        </p>
+                                        <p t-elif="this.state.submitted === ''" class="zd-explore-result">Choose one of the slash tags to explore a metric.</p>
+                                    </div>
+                                </t>
+                            </div>
+                        </section>
+
+                        <section t-if="!this.state.hidden.volume" class="zd-card zd-volume" aria-label="Invoiced Volume">
+                            <t t-call="zentra_dashboard.CardHeader" widget="'volume'"/>
+                            <t t-set="volume" t-value="this.volume()"/>
+                            <t t-if="volume">
+                                <div class="zd-volume-head">
+                                    <button type="button" class="zd-value zd-text-button" t-att-disabled="this.state.demo" t-on-click="() => this.drill('volume')" t-out="this.money(volume.total)"/>
+                                    <span t-if="volume.delta != null" class="zd-delta" t-att-class="{'zd-delta-down': volume.delta &lt; 0}" title="Compared to selected period" t-out="this.signed(volume.delta, '%')"/>
+                                </div>
+                                <p class="zd-caption">Posted customer invoices · Not cash received</p>
+                                <p t-if="volume.delta == null" class="zd-caption">No comparison amount.</p>
+                                <table t-if="this.state.tables.volume" class="zd-table" aria-label="Invoice breakdown data">
+                                    <thead><tr><th>Payment status</th><th>Current</th><th>Comparison</th></tr></thead>
+                                    <tbody><tr t-foreach="volume.segments" t-as="segment" t-key="segment.label"><th scope="row" t-out="segment.label"/><td t-out="this.money(segment.value)"/><td t-out="this.money(comparison.volume[segment_index])"/></tr></tbody>
+                                </table>
+                                <ul t-else="" class="zd-breakdown" aria-label="Invoice payment status legend and amounts">
+                                    <li t-foreach="volume.segments" t-as="segment" t-key="segment.label">
+                                        <button type="button" t-att-disabled="this.state.demo" t-on-click="() => this.drill('volume', segment_index + 1)">
+                                            <span><t t-out="segment.label"/><strong t-out="this.money(segment.value)"/></span>
+                                            <span class="zd-track" aria-hidden="true"><span t-att-class="'zd-fill zd-fill-' + segment_index" t-att-style="'width:' + segment.share + '%'"/></span>
+                                        </button>
+                                    </li>
+                                </ul>
+                            </t>
+                            <p t-else="" class="zd-caption zd-empty">No invoice access. Ask your administrator about Accounting permissions.</p>
+                        </section>
+
+                        <section t-if="!this.state.hidden.retention" class="zd-card zd-retention" aria-label="Repeat Viewings">
+                            <t t-call="zentra_dashboard.CardHeader" widget="'retention'"/>
+                            <p class="zd-caption">Share of visitors who previously completed a viewing.</p>
+                            <t t-set="chart" t-value="this.retention()"/>
+                            <div t-if="this.state.tables.retention" class="zd-scroll"><table class="zd-table" aria-label="Repeat viewings data">
+                                <thead><tr><th>Period</th><th>Repeat / completed</th><th>Rate</th></tr></thead>
+                                <tbody><tr t-foreach="chart.points" t-as="point" t-key="point.start"><th scope="row" t-out="this.bucketLabel(point)"/><td t-out="point.returning + ' / ' + point.completed"/><td t-out="this.percent(point.rate)"/></tr></tbody>
+                            </table></div>
+                            <t t-elif="chart.peak">
+                                <div class="zd-retention-plot">
+                                    <svg class="zd-retention-svg" viewBox="0 0 300 145" preserveAspectRatio="none" role="img" aria-label="Stepped repeat viewing rate. Use the data table for exact figures.">
+                                        <defs><pattern t-att-id="this.svgId + '-retention'" width="5" height="5" patternUnits="userSpaceOnUse"><path d="M1 0V5" stroke="#be185d" stroke-opacity=".21"/></pattern></defs>
+                                        <line x1="0" x2="300" y1="142" y2="142" class="zd-rule"/>
+                                        <g t-foreach="chart.lines" t-as="run" t-key="run.key">
+                                            <path t-att-d="run.area" t-att-fill="'url(#' + this.svgId + '-retention)'"/>
+                                            <path t-att-d="run.step" fill="none" stroke="#be185d" stroke-width="2" vector-effect="non-scaling-stroke"/>
+                                        </g>
+                                        <line t-if="this.state.retentionPoint" t-att-x1="(this.state.retentionPoint.x + this.state.retentionPoint.endX) / 2" t-att-x2="(this.state.retentionPoint.x + this.state.retentionPoint.endX) / 2" y1="10" y2="142" stroke="#be185d" opacity=".45" stroke-dasharray="3 3"/>
+                                        <circle t-att-cx="(chart.peak.x + chart.peak.endX) / 2" t-att-cy="chart.peak.y" r="3.7" fill="#be185d" stroke="white" stroke-width="1.3"/>
+                                    </svg>
+                                    <div class="zd-retention-hit" tabindex="0" role="group" aria-label="Explore repeat viewing rates with the arrow keys"
+                                         t-on-keydown="this.stepRetention" t-on-pointermove="this.inspectRetention" t-on-pointerleave="() => this.state.retentionPoint = null" t-on-blur="() => this.state.retentionPoint = null"/>
+                                    <span class="zd-peak zd-retention-peak" t-att-style="'left:' + Math.max(13, Math.min(87, (chart.peak.x + chart.peak.endX) / 6)) + '%;top:' + chart.peak.y * 100 / 145 + '%'" t-out="this.percent(chart.peak.rate)"/>
+                                </div>
+                                <div class="zd-axis-labels"><span t-foreach="chart.labels" t-as="point" t-key="point.start" t-out="this.dateLabel(point.start)"/></div>
+                                <p class="zd-caption" t-if="this.state.retentionPoint"><t t-out="this.bucketLabel(this.state.retentionPoint)"/> · <t t-out="this.percent(this.state.retentionPoint.rate)"/> (<t t-out="this.state.retentionPoint.returning"/> / <t t-out="this.state.retentionPoint.completed"/>)</p>
+                            </t>
+                            <p t-else="" class="zd-caption zd-empty">No completed viewings in this period.</p>
+                        </section>
+
+                        <div t-if="!this.state.hidden.viewings || !this.state.hidden.prospects" class="zd-activity">
+                            <t t-foreach="this.activity()" t-as="metric" t-key="metric.key">
+                                <section t-if="!this.state.hidden[metric.key]" class="zd-card zd-activity-card" t-att-aria-label="this.widgets[metric.key]">
+                                    <t t-call="zentra_dashboard.CardHeader" widget="metric.key"/>
+                                    <div class="zd-activity-content">
+                                        <button type="button" class="zd-value zd-text-button" t-att-disabled="this.state.demo" t-on-click="() => this.drill(metric.key)" t-out="this.format(metric.value, metric.value >= 10000)"/>
+                                        <div t-if="!this.state.tables[metric.key]" class="zd-dot-chart" t-att-class="'zd-dot-' + metric.key">
+                                            <span t-if="metric.peak" class="zd-peak">Peak: <t t-out="this.bucketLabel(metric.peak)"/></span>
+                                            <div class="zd-dot-columns">
+                                                <div t-foreach="metric.columns" t-as="point" t-key="point.start" class="zd-dot-column" tabindex="0" role="img" t-att-aria-label="this.bucketLabel(point) + ': ' + this.format(point.value)">
+                                                    <span class="zd-dot-tooltip" aria-hidden="true" t-out="this.bucketLabel(point) + ': ' + this.format(point.value)"/>
+                                                    <i t-foreach="point.dots" t-as="dot" t-key="dot" aria-hidden="true"/>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div class="zd-vs"><span>vs comparison</span><strong t-out="this.signed(metric.delta)"/></div>
+                                    </div>
+                                    <p t-if="!metric.value" class="zd-caption">No activity in this period.</p>
+                                    <div t-if="this.state.tables[metric.key]" class="zd-scroll"><table class="zd-table" t-att-aria-label="this.widgets[metric.key]">
+                                        <thead><tr><th>Recent periods</th><th>Count</th></tr></thead>
+                                        <tbody><tr t-foreach="metric.columns" t-as="point" t-key="point.start"><th scope="row" t-out="this.bucketLabel(point)"/><td t-out="this.format(point.value)"/></tr></tbody>
+                                    </table></div>
+                                </section>
+                            </t>
+                        </div>
+
+                        <section t-if="!this.state.hidden.insights" class="zd-card zd-insights" aria-label="Insights">
+                            <div class="zd-glass"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M9 18v-2a6 6 0 1 1 6 0v2H9Zm1 3h4"/></svg> Insights</div>
+                            <div class="zd-insight-copy">
+                                <t t-set="insight" t-value="this.insight()"/>
+                                <p class="zd-insight-figure" t-out="this.percent(insight.rate)"/>
+                                <h2>Offer acceptance rate</h2>
+                                <p t-if="insight.delta != null"><strong t-out="this.signed(insight.delta, ' pp')"/> vs <t t-out="this.percent(insight.prior)"/> in the comparison period.</p>
+                                <p t-elif="insight.rate != null">No offers in the comparison period.</p>
+                                <p t-else="">No offers in the selected period.</p>
+                                <p t-if="insight.cohort"><t t-out="this.format(insight.accepted)"/> of <t t-out="this.format(insight.cohort)"/> properties in the cohort have an accepted offer.</p>
+                            </div>
+                        </section>
+                    </div>
+                </t>
+            </div>
+        </main>
+    </t>
+
+    <t t-name="zentra_dashboard.CardHeader">
+        <header class="zd-card-head">
+            <h2 t-out="this.widgets[widget]"/>
+            <button t-if="widget !== 'volume' || this.volume()" type="button" class="zd-icon-button zd-card-menu" t-att-title="this.tableLabel(widget)" t-att-aria-label="this.tableLabel(widget)" t-att-aria-pressed="this.state.tables[widget] ? 'true' : 'false'" t-on-click="() => this.toggleTable(widget)">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>
+            </button>
+        </header>
+    </t>
+</templates>
