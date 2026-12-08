@@ -5,7 +5,10 @@
     'summary': 'Import contacts from Random User API',
     'author': 'Tersom',
     'depends': ['base'],
-    'data': [],
+    'data': [
+        'security/ir.access.csv',
+        'views/partner_random_import_views.xml',
+    ],
     'installable': True,
     'application': False,
     'license': 'LGPL-3',

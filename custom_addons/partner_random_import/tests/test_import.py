@@ -3,9 +3,11 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from odoo.exceptions import AccessError
+from odoo.exceptions import AccessError, ValidationError
 from odoo.tests import HttpCase, TransactionCase, tagged
 from odoo.tests.common import new_test_user
+
+from odoo.addons.partner_random_import.models.partner_random_import import MAX_IMPORT_TOTAL
 
 PATCH_TARGET = (
     'odoo.addons.partner_random_import.models.partner_random_import.requests.get'
@@ -91,18 +93,24 @@ class TestImportMappingAndUpsert(TransactionCase):
 
         with patch(PATCH_TARGET, return_value=_mock_response(sample)):
             first = service.import_users(total=2)
-        self.assertEqual(first, {'fetched': 2, 'created': 2, 'updated': 0, 'skipped': 0})
+        self.assertEqual(
+            first, {'fetched': 2, 'created': 2, 'updated': 0, 'unchanged': 0, 'invalid': 0},
+        )
 
         with patch(PATCH_TARGET, return_value=_mock_response(sample)):
             second = service.import_users(total=2)
-        self.assertEqual(second, {'fetched': 2, 'created': 0, 'updated': 0, 'skipped': 2})
+        self.assertEqual(
+            second, {'fetched': 2, 'created': 0, 'updated': 0, 'unchanged': 2, 'invalid': 0},
+        )
 
         updated_sample = _sample_users()
         updated_sample[0]['name']['last'] = 'Updated'
         updated_sample[0]['location']['postcode'] = 78702
         with patch(PATCH_TARGET, return_value=_mock_response(updated_sample)):
             third = service.import_users(total=2)
-        self.assertEqual(third, {'fetched': 2, 'created': 0, 'updated': 1, 'skipped': 1})
+        self.assertEqual(
+            third, {'fetched': 2, 'created': 0, 'updated': 1, 'unchanged': 1, 'invalid': 0},
+        )
 
         partner = self.env['res.partner'].search([
             ('external_source', '=', 'randomuser'),
@@ -111,6 +119,26 @@ class TestImportMappingAndUpsert(TransactionCase):
         self.assertEqual(len(partner), 1)
         self.assertEqual(partner.name, 'John Updated')
         self.assertEqual(partner.zip, '78702')
+
+    def test_import_users_handles_archived_partner_and_invalid_rows(self):
+        service = self.env['partner.random.import'].with_user(self.manager)
+        sample = _sample_users()
+
+        with patch(PATCH_TARGET, return_value=_mock_response(sample)):
+            service.import_users(total=2)
+
+        archived = self.env['res.partner'].search([
+            ('external_source', '=', 'randomuser'),
+            ('external_id', '=', 'uuid-us-1'),
+        ])
+        archived.active = False
+
+        mixed = _sample_users() + [{'name': {'first': 'Bad', 'last': 'Row'}}]
+        with patch(PATCH_TARGET, return_value=_mock_response(mixed)):
+            res = service.import_users(total=3)
+        self.assertEqual(
+            res, {'fetched': 3, 'created': 0, 'updated': 0, 'unchanged': 2, 'invalid': 1},
+        )
 
     def test_import_users_denies_plain_user(self):
         with self.assertRaises(AccessError):
@@ -172,7 +200,9 @@ class TestImportApi(HttpCase):
                 headers=mgr_headers,
             )
         self.assertEqual(res.status_code, 200, res.text)
-        self.assertEqual(res.json(), {'fetched': 2, 'created': 2, 'updated': 0, 'skipped': 0})
+        self.assertEqual(
+            res.json(), {'fetched': 2, 'created': 2, 'updated': 0, 'unchanged': 0, 'invalid': 0},
+        )
 
         with patch(PATCH_TARGET, return_value=_mock_response(sample)):
             res = self.url_open(
@@ -181,4 +211,51 @@ class TestImportApi(HttpCase):
                 headers=mgr_headers,
             )
         self.assertEqual(res.status_code, 200, res.text)
-        self.assertEqual(res.json(), {'fetched': 2, 'created': 0, 'updated': 0, 'skipped': 2})
+        self.assertEqual(
+            res.json(), {'fetched': 2, 'created': 0, 'updated': 0, 'unchanged': 2, 'invalid': 0},
+        )
+
+
+@tagged('post_install', '-at_install')
+class TestImportWizard(TransactionCase):
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.manager = new_test_user(
+            cls.env,
+            login='wizard_import_mgr',
+            groups='base.group_user,base.group_partner_manager',
+        )
+        cls.plain_user = new_test_user(
+            cls.env,
+            login='wizard_import_plain',
+            groups='base.group_user',
+        )
+
+    def test_wizard_returns_notification_with_summary(self):
+        summary = {'created': 3, 'updated': 0, 'unchanged': 0, 'invalid': 0, 'fetched': 3}
+        with patch(
+            'odoo.addons.partner_random_import.models.partner_random_import'
+            '.PartnerRandomImport.import_users',
+            return_value=summary,
+        ):
+            action = self.env['partner.random.import.wizard'].with_user(self.manager).create(
+                {'total': 3},
+            ).action_import()
+        self.assertEqual(action['tag'], 'display_notification')
+        self.assertIn('Created: 3', action['params']['message'])
+        self.assertEqual(action['params']['next']['tag'], 'soft_reload')
+
+    def test_wizard_rejects_out_of_range_total(self):
+        Wizard = self.env['partner.random.import.wizard'].with_user(self.manager)
+        with self.assertRaises(ValidationError):
+            Wizard.create({'total': 0})
+        with self.assertRaises(ValidationError):
+            Wizard.create({'total': MAX_IMPORT_TOTAL + 1})
+
+    def test_wizard_and_import_deny_non_partner_manager(self):
+        with self.assertRaises(AccessError):
+            self.env['partner.random.import.wizard'].with_user(self.plain_user).create({'total': 5})
+        with self.assertRaises(AccessError):
+            self.env['partner.random.import'].with_user(self.plain_user).import_users(5)
