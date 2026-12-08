@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="zentra_dashboard_action" model="ir.actions.client">
+        <field name="name">Overview</field>
+        <field name="tag">zentra_dashboard.overview</field>
+        <field name="path">zentra-overview</field>
+    </record>
+    <menuitem id="zentra_dashboard_menu" name="Overview" parent="real_estate.real_estate_menu_root"
+              action="zentra_dashboard_action" sequence="1" groups="real_estate.group_real_estate_agent"/>
+</odoo>

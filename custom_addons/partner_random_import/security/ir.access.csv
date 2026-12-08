@@ -1,0 +1,2 @@
+id,name,model_id,group_id/id,operation,domain
+access_partner_random_import_wizard,Random Import Wizard,partner.random.import.wizard,base.group_partner_manager,crud,

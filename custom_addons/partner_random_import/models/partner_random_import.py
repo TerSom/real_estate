@@ -3,7 +3,7 @@ import logging
 import requests
 
 from odoo import api, models
-from odoo.exceptions import UserError
+from odoo.exceptions import AccessError, UserError
 
 _logger = logging.getLogger(__name__)
 
@@ -122,9 +122,22 @@ class PartnerRandomImport(models.AbstractModel):
 
     @api.model
     def import_users(self, total=20):
-        Partner = self.env['res.partner']
-        Partner.check_access('create')
-        Partner.check_access('write')
+        """Entry point for users (wizard, RPC): checks rights, then imports."""
+        if not self.env.user.has_group('base.group_partner_manager'):
+            raise AccessError(self.env._('You are not allowed to import contacts.'))
+        self.env['res.partner'].check_access('create')
+        self.env['res.partner'].check_access('write')
+        return self._import_batch(total)
+
+    @api.model
+    def _import_batch(self, total):
+        """Core import. The caller is responsible for authorization."""
+        total = max(1, min(int(total), MAX_IMPORT_TOTAL))
+        Partner = self.env['res.partner'].with_context(
+            active_test=False,
+            tracking_disable=True,
+            mail_create_nolog=True,
+        )
 
         raw_users = self._fetch_users(total)
         nat_codes = {
@@ -146,8 +159,15 @@ class PartnerRandomImport(models.AbstractModel):
             seen_ids.add(vals['external_id'])
             mapped_rows.append(vals)
 
+        invalid = len(raw_users) - len(mapped_rows)
         if not mapped_rows:
-            return {'fetched': len(raw_users), 'created': 0, 'updated': 0, 'skipped': len(raw_users)}
+            return {
+                'fetched': len(raw_users),
+                'created': 0,
+                'updated': 0,
+                'unchanged': 0,
+                'invalid': invalid,
+            }
 
         existing = {
             p.external_id: p
@@ -159,7 +179,7 @@ class PartnerRandomImport(models.AbstractModel):
 
         to_create = []
         updated = 0
-        skipped = len(raw_users) - len(mapped_rows)
+        unchanged = 0
         compare_fields = ('name', 'email', 'phone', 'street', 'city', 'zip')
 
         for vals in mapped_rows:
@@ -178,7 +198,7 @@ class PartnerRandomImport(models.AbstractModel):
                 partner.write(changes)
                 updated += 1
             else:
-                skipped += 1
+                unchanged += 1
 
         if to_create:
             Partner.create(to_create)
@@ -187,5 +207,17 @@ class PartnerRandomImport(models.AbstractModel):
             'fetched': len(raw_users),
             'created': len(to_create),
             'updated': updated,
-            'skipped': skipped,
+            'unchanged': unchanged,
+            'invalid': invalid,
         }
+
+    @api.model
+    def _cron_import_users(self):
+        params = self.env['ir.config_parameter'].sudo()
+        total = max(1, min(params.get_int('partner_random_import.cron_total', 20), MAX_IMPORT_TOTAL))
+        try:
+            result = self._import_batch(total)
+        except UserError as exc:
+            _logger.warning('Scheduled random user import failed: %s', exc)
+            return
+        _logger.info('Scheduled random user import finished: %s', result)
